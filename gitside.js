@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // gitside: a minimal git side pane for Rex. No dependencies.
 // Top half: uncommitted files. Bottom half: history.
-// tab switch half · j/k move · enter diff · space stage · o editor · q quit
+// tab: switch half, j/k: move, enter: diff, o: editor, h: help, q: quit
 const { execFileSync, spawn } = require("child_process");
 const path = require("path");
 
@@ -57,7 +57,7 @@ function parseNumstat(out) { // `diff --numstat -z`: "add\tdel\tpath\0", or "add
 
 // --- state ---
 let focus = "files"; // which half has the cursor: "files" (top) or "hist" (bottom); tab switches
-let sel = 0, listTop = 0, hsel = 0, histTop = 0, view = null; // view = {lines, top} while showing a diff
+let sel = 0, listTop = 0, hsel = 0, histTop = 0, view = null; // view = {raw, top, it} while showing a diff, {help, top} while showing the help
 let items = [], nums = {}, commits = [], branch = "", ahead = "", remotes = [];
 let manyAuthors = false; // the author column only shows when more than one person committed
 let authorW = 0, timeW = 0; // column widths, so authors and times line up
@@ -228,8 +228,51 @@ function renderDiff(raw, W) {
 // the rendered lines depend on the pane width, so they are rebuilt when it changes
 function viewLines() {
   const W = process.stdout.columns || 40;
-  if (!view.lines || view.w !== W) { view.lines = renderDiff(view.raw, W); view.w = W; }
+  if (!view.lines || view.w !== W) { view.lines = view.help ? helpLines(W) : renderDiff(view.raw, W); view.w = W; }
   return view.lines;
+}
+
+// --- help screen ---
+function wrap(text, w) { // word wrap to width w
+  const out = []; let line = "";
+  for (const word of text.split(" ")) {
+    if (line && line.length + 1 + word.length > w) { out.push(line); line = word; }
+    else line = line ? line + " " + word : word;
+  }
+  return out.concat(line);
+}
+
+function helpLines(W) {
+  const ed = path.basename(editor()[0]); // the command, e.g. code or nvim
+  const head = (t) => [`${c.b}${t}${c.z}`];
+  const text = (t) => wrap(t, Math.max(10, W - 3)).map((l) => "  " + l);
+  const key = (k, t) => wrap(t, Math.max(10, W - 14)).map((l, i) => `  ${i ? "" : c.b}${(i ? "" : k).padEnd(10)}${c.z}${l}`);
+  return [
+    ...head("gitside"),
+    ...text("Shows what changed in the repo and its history. It only reads the repo and never changes anything."),
+    "",
+    ...head("Main screen"),
+    ...text("The top half lists the files changed since the last commit, grouped as staged, changed, and untracked. The bottom half is the commit history."),
+    "",
+    ...key("tab", "move the cursor between the top and bottom halves"),
+    ...key("j k ↑ ↓", "move the cursor"),
+    ...key("enter", "open the diff of the file or commit"),
+    ...key("o", `open the file in your editor (${ed})`),
+    ...key("h", "show this help"),
+    ...key("q", "quit"),
+    "",
+    ...head("Diff"),
+    ...key("j k ↑ ↓", "scroll"),
+    ...key("space", "page down"),
+    ...key("o", `open the file in your editor (${ed})`),
+    ...key("q", "go back"),
+    "",
+    ...head("Good to know"),
+    ...text(anchor ? "It follows the pane beside it: cd into another repo there and gitside switches to it."
+      : "It was started by hand, so it stays on the repo it started in."),
+    ...text("Everything refreshes every 3 seconds."),
+    ...text("The editor comes from $VISUAL or $EDITOR."),
+  ];
 }
 
 function scroll(top, at, vh, total) { // move the window just enough to keep row `at` visible
@@ -242,13 +285,19 @@ function draw() {
   if (view) {
     const body = viewLines().slice(view.top, view.top + H - 1);
     while (body.length < H - 1) body.push("");
-    return paint(body.join("\n") + `\n${c.d}j/k scroll · space page · q back${c.z}`);
+    const open = view.it && view.it.k !== "H" ? "  o open" : ""; // a commit has no single file to open
+    return paint(body.join("\n") + `\n${c.d}j/k scroll  space page${open}  q back${c.z}`);
   }
   const title = `${c.b}${outside ? path.basename(outside) : branch}${c.z}` + (ahead ? ` ${c.d}${ahead}${c.z}` : "");
-  if (outside) return paint([title, "", `${c.y}  not a git repo${c.z}`, `${c.d}  ${process.env.HOME ? outside.replace(process.env.HOME, "~") : outside}${c.z}`].join("\n"));
+  const help = `${c.d}h help${c.z}`; // on the last line
+  if (outside) {
+    const rows = [title, "", `${c.y}  not a git repo${c.z}`, `${c.d}  ${process.env.HOME ? outside.replace(process.env.HOME, "~") : outside}${c.z}`];
+    while (rows.length < H - 1) rows.push("");
+    return paint([...rows, help].join("\n"));
+  }
 
   const rule = (name, on) => { const t = `── ${name} `; return (on ? c.b : c.d) + t + "─".repeat(Math.max(0, W - 1 - t.length)) + c.z; };
-  const avail = Math.max(2, H - 5), ft = Math.floor(avail / 2), hh = avail - ft; // title, two rules and two blank lines; the rest split in half
+  const avail = Math.max(2, H - 6), ft = Math.floor(avail / 2), hh = avail - ft; // title, two rules, two blank lines and the help hint; the rest split in half
   const pad = (rows, n) => { while (rows.length < n) rows.push(""); return rows; };
 
   // top half: files in groups
@@ -268,7 +317,7 @@ function draw() {
   const hist = commits.slice(histTop, histTop + hh).map((it, n) => histText(it, focus === "hist" && histTop + n === hsel, W));
   if (!commits.length) hist.push(`${c.d}  no commits${c.z}`);
 
-  paint([title, "", rule("uncommitted", focus === "files"), ...pad(files, ft), "", rule("history", focus === "hist"), ...pad(hist, hh)].join("\n"));
+  paint([title, "", rule("uncommitted", focus === "files"), ...pad(files, ft), "", rule("history", focus === "hist"), ...pad(hist, hh), help].join("\n"));
 }
 
 // --- actions ---
@@ -278,11 +327,6 @@ function diffOf(it) {
   if (it.k === "U") return run("git", ["diff", col, "--no-index", "/dev/null", it.f]);
   if (it.k === "S") return git("diff", col, "--cached", "-M", "--", ...(it.orig ? [it.orig, it.f] : [it.f])); // both names, so a rename stays a rename
   return git("diff", col, "--", it.f);
-}
-
-function toggleStage(it) {
-  if (it.k === "S") git("restore", "--staged", "--", it.f);
-  else git("add", "--", it.f);
 }
 
 function quit() {
@@ -312,12 +356,32 @@ function firstLine(it) {
   return m ? +m[1] : 1;
 }
 
+// $VISUAL or $EDITOR. Rex starts this pane without the shell's interactive config, so when they're
+// set only in ~/.zshrc (or similar) they aren't in our environment: ask an interactive shell once.
+let editorCmd = null;
+function editor() {
+  if (editorCmd) return editorCmd;
+  let ed = process.env.VISUAL || process.env.EDITOR;
+  if (!ed && process.env.SHELL) {
+    try { // markers, so whatever the rc files print doesn't get mixed in
+      const out = execFileSync(process.env.SHELL, ["-ic", 'printf "\\001%s\\001" "${VISUAL:-$EDITOR}"'],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+      ed = (out.match(/\x01([^\x01]*)\x01/) || [])[1];
+    } catch {}
+  }
+  return (editorCmd = (ed || "vi").trim().split(/\s+/));
+}
+
 function openEditor(it) {
-  if (!anchor) return;
-  const ed = (process.env.EDITOR || "vi").split(/\s+/), name = path.basename(ed[0]);
+  const ed = editor(), name = path.basename(ed[0]);
   const file = path.join(root, it.f), n = firstLine(it);
-  const at = /^(code|cursor|codium)$/.test(name) ? ["-g", `${file}:${n}`]
-    : name === "hx" ? [`${file}:${n}`]
+  if (/^(code|cursor|codium)$/.test(name)) { // GUI editors open their own window; --wait would only keep us waiting
+    const args = ed.slice(1).filter((a) => a !== "--wait" && a !== "-w");
+    spawn(ed[0], [...args, "-g", `${file}:${n}`], { cwd: root, stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    return;
+  }
+  if (!anchor) return; // terminal editors open in a pane beside the anchor
+  const at = name === "hx" ? [`${file}:${n}`]
     : /^(vi|vim|nvim|nano|emacs|micro)$/.test(name) ? [`+${n}`, file] : [file];
   spawn("rex", ["split", "-b", anchor, "--split=right", "-c", root, "--", ...ed, ...at], { stdio: "ignore", detached: true }).unref();
 }
@@ -327,23 +391,24 @@ function key(k) {
   const H = process.stdout.rows || 24, down = k === "j" || k === "\x1b[B", up = k === "k" || k === "\x1b[A";
   if (view) {
     const max = Math.max(0, viewLines().length - (H - 1));
-    if (k === "q" || k === "\x1b") view = null;
+    if (k === "q" || k === "\x1b" || (k === "h" && view.help)) view = null;
     else if (down) view.top = Math.min(max, view.top + 1);
     else if (up) view.top = Math.max(0, view.top - 1);
     else if (k === " ") view.top = Math.min(max, view.top + H - 2);
+    else if (k === "o" && view.it && view.it.k !== "H") openEditor(view.it);
     return draw();
   }
   const files = focus === "files", it = files ? items[sel] : commits[hsel];
   if (k === "q" || k === "\x03") return quit();
-  if (k === "\t") focus = files ? "hist" : "files";
+  if (k === "h") view = { help: true, top: 0 };
+  else if (k === "\t") focus = files ? "hist" : "files";
   else if (down || up) {
     const d = down ? 1 : -1;
     if (files) sel = Math.max(0, Math.min(sel + d, items.length - 1));
     else hsel = Math.max(0, Math.min(hsel + d, commits.length - 1));
   }
-  else if (k === "\r" && it) view = { raw: diffOf(it), top: 0 };
+  else if (k === "\r" && it) view = { raw: diffOf(it), top: 0, it };
   else if (k === "o" && files && it) openEditor(it);
-  else if (k === " " && files && it) { toggleStage(it); load(); }
   draw();
 }
 
