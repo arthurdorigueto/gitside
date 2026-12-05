@@ -1,0 +1,36 @@
+-- Opens the gitside pane beside the focused pane (no `rex` CLI needed).
+-- Note: this Rex version splits 50/50 whatever ratio is asked; drag the border to resize.
+local terminal = "com.superlogical.terminal"
+local config_dir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/rex"
+
+-- pwd comes back as file://host/path (percent-encoded)
+local function pwd_of(block_id)
+  local r = rex.block.call(terminal, "pwd", { block_id = block_id })
+  local p = r and r.pwd and r.pwd:match("^file://[^/]*(/.*)$")
+  return p and p:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+end
+
+rex.action{
+  name = "gitside_pane",
+  title = "Git: open side pane",
+  category = "Git",
+  run = function(ctx)
+    local r, err = rex.session.new_split{
+      anchor_id = ctx.block_id,
+      direction = "horizontal",
+      side = "after",
+      layout = { block = {
+        flavor = terminal .. ".shell",
+        label = "gitside",
+        options = {
+          cwd = pwd_of(ctx.block_id),
+          -- the pane this one sits beside: it follows that pane's directory and opens editors next to it
+          env = { REX_GITSIDE_ANCHOR = ctx.block_id },
+          command = { "node", config_dir .. "/gitside.js" },
+        },
+      } },
+    }
+    return { result = r, err = err }
+  end,
+}
+rex.bind("cmd+shift+g", "gitside_pane")
