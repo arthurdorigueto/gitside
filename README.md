@@ -2,7 +2,7 @@
 
 A small git side pane for [Rex](https://www.superlogical.com/rex). It's one Node script (`gitside.js`) with no dependencies and nothing to build.
 
-![gitside: browsing changes, staging a file, and opening diffs](docs/demo.gif)
+![gitside: browsing changes and opening diffs](docs/demo.gif)
 
 The top half lists uncommitted files, grouped as staged, changed, and untracked. The bottom half shows the commit history. Press Enter on either one to open a diff with line numbers.
 
@@ -58,9 +58,9 @@ node gitside.js [DIR]
 |---|---|
 | `Tab` | Move the cursor between the top and bottom halves |
 | `j` / `k` (or arrow keys) | Move the cursor |
-| `Enter` | Open the diff of the file or commit (`j`/`k` scroll, `Space` pages, `q` goes back) |
-| `Space` | Stage or unstage the file (top half) |
-| `o` | Open `$EDITOR` beside the anchor pane at the first changed line (top half) |
+| `Enter` | Open the diff of the file or commit (`j`/`k` scroll, `Space` pages, `o` opens the file, `q` goes back) |
+| `o` | Open the file in your editor at the first changed line (top half) |
+| `h` | Show the help, with every key explained |
 | `q` | Quit |
 
 ## Opened from the Rex action
@@ -68,9 +68,17 @@ node gitside.js [DIR]
 The action passes the ID of the pane next to gitside in `REX_GITSIDE_ANCHOR`. With that, gitside:
 
 - follows that pane's working directory, checking every 3 seconds. It switches repos when you `cd` and shows "not a git repo" when you leave one.
-- knows where to open your editor when you press `o`. Line jumps are supported for VS Code, Cursor, VSCodium, Helix, vi/vim/nvim, nano, emacs, and micro. Other editors open the file at the top.
+- knows where to open a terminal editor when you press `o`: in a new pane beside that one.
 
-If you run gitside by hand, neither of these happens. It stays on the repo it started in, and `o` does nothing.
+If you run gitside by hand, neither of these happens. It stays on the repo it started in, and `o` only works with VS Code, Cursor, and VSCodium.
+
+## Editor
+
+`o` uses `$VISUAL`, then `$EDITOR`, then `vi`. Rex starts the pane without your shell's interactive config, so if you set these only in `~/.zshrc` (or similar), gitside asks an interactive shell for them the first time it needs them (pressing `o` or opening the help).
+
+- VS Code, Cursor, and VSCodium open in their own window. A `--wait` flag is ignored.
+- Terminal editors open in a new pane beside the anchor pane.
+- Line jumps are supported for VS Code, Cursor, VSCodium, Helix, vi/vim/nvim, nano, emacs, and micro. Other editors open the file at the top.
 
 ## Notes
 
