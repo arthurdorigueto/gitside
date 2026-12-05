@@ -12,11 +12,18 @@ const run = (cmd, args) => {
 };
 const git = (...a) => run("git", a);
 
+if (!process.stdin.isTTY || !process.stdout.isTTY) { console.error("gitside: needs an interactive terminal"); process.exit(1); }
+
+// --- Rex integration: REX_GITSIDE_ANCHOR is the pane this one was opened beside ---
+const anchor = process.env.REX_GITSIDE_ANCHOR;
+
 const dir = path.resolve(process.argv[2] || process.cwd());
 process.chdir(dir);
 let root = git("rev-parse", "--show-toplevel").trim();
-if (!root) { console.log("not a git repo"); process.exit(1); }
-process.chdir(root);
+let outside = null; // the followed pane's directory while it is not in a repo
+if (root) process.chdir(root);
+else if (anchor) outside = dir; // opened beside a pane that isn't in a repo: wait for it to cd into one
+else { console.error("gitside: not a git repo"); process.exit(1); }
 
 const c = { g: "\x1b[32m", y: "\x1b[33m", r: "\x1b[31m", bl: "\x1b[34m", d: "\x1b[2m", b: "\x1b[1m", z: "\x1b[0m" };
 const typeOf = (ch) => ("AMDR".includes(ch) ? ch : "M");
@@ -49,11 +56,11 @@ function parseNumstat(out) { // `diff --numstat -z`: "add\tdel\tpath\0", or "add
 }
 
 // --- state ---
-let outside = null; // the followed pane's directory while it is not in a repo
 let focus = "files"; // which half has the cursor: "files" (top) or "hist" (bottom); tab switches
 let sel = 0, listTop = 0, hsel = 0, histTop = 0, view = null; // view = {lines, top} while showing a diff
-let items = [], nums = {}, commits = [], branch = "", ahead = "";
+let items = [], nums = {}, commits = [], branch = "", ahead = "", remotes = [];
 let manyAuthors = false; // the author column only shows when more than one person committed
+let authorW = 0, timeW = 0; // column widths, so authors and times line up
 
 function loadFiles() {
   const prev = items[sel];
@@ -84,6 +91,8 @@ function loadHistory() {
       glyph: parents > 1 ? "◆" : n === 0 || parents === 0 ? "●" : "│" }); // merge, HEAD or root, the rest
   });
   manyAuthors = new Set(commits.map((x) => x.author)).size > 1;
+  authorW = Math.min(16, Math.max(0, ...commits.map((x) => x.author.length)));
+  timeW = Math.max(0, ...commits.map((x) => x.time.length));
   const idx = prev ? commits.findIndex((i) => i.f === prev.f) : -1;
   hsel = idx >= 0 ? idx : Math.max(0, Math.min(hsel, commits.length - 1));
 }
@@ -91,7 +100,8 @@ function loadHistory() {
 function load() {
   branch = ""; ahead = "";
   if (outside) { items = []; commits = []; return; }
-  branch = git("branch", "--show-current").trim();
+  branch = git("branch", "--show-current").trim() || "(detached)";
+  remotes = git("remote").split("\n").filter(Boolean);
   const up = git("rev-list", "--left-right", "--count", "@{u}...HEAD").trim().split(/\s+/);
   if (up.length === 2) ahead = `↓${up[0]} ↑${up[1]}`;
   loadFiles();
@@ -115,13 +125,15 @@ const shortAgo = (s) => s.replace(/(\d+) (\w+?)s? ago/, (_, n, u) => n + (UNITS[
 
 function cleanRefs(d) { // "HEAD -> feat, origin/feat, origin/HEAD, main" -> "feat, main": local names, no remote twins
   const names = d.split(", ").map((x) => x.replace(/^HEAD -> /, "").replace(/^tag: /, "")).filter((x) => x && x !== "HEAD" && !x.endsWith("/HEAD"));
-  const local = new Set(names.filter((x) => !x.startsWith("origin/")));
-  return names.filter((x) => !(x.startsWith("origin/") && local.has(x.slice(7)))).join(", ");
+  const remoteName = (x) => { const r = remotes.find((r) => x.startsWith(r + "/")); return r ? x.slice(r.length + 1) : null; };
+  const local = new Set(names.filter((x) => remoteName(x) === null));
+  return names.filter((x) => !local.has(remoteName(x))).join(", ");
 }
 
 function histText(it, at, W) {
   const w = W - 4; // marker, glyph, space, spare column
-  const right = manyAuthors && w > it.time.length + it.author.length + 24 ? `${it.author}  ${it.time}` : it.time; // one author, or a narrow pane: time only
+  const time = it.time.padStart(timeW), author = it.author.length > authorW ? it.author.slice(0, authorW - 1) + "…" : it.author.padEnd(authorW);
+  const right = manyAuthors && w > timeW + authorW + 24 ? `${author} ${time}` : time; // one author, or a narrow pane: time only
   const gc = { "│": c.d, "◆": "\x1b[35m", "●": c.g }[it.glyph]; // merge magenta, HEAD/root green, the rest grey
   const tw = Math.max(8, w - right.length - 1); // room for subject and branch names
   let refs = it.refs ? ` [${it.refs}]` : ""; // branch names are never the part that gets cut
@@ -233,7 +245,7 @@ function draw() {
     return paint(body.join("\n") + `\n${c.d}j/k scroll · space page · q back${c.z}`);
   }
   const title = `${c.b}${outside ? path.basename(outside) : branch}${c.z}` + (ahead ? ` ${c.d}${ahead}${c.z}` : "");
-  if (outside) return paint([title, "", `${c.y}  not a git repo${c.z}`, `${c.d}  ${outside.replace(process.env.HOME, "~")}${c.z}`].join("\n"));
+  if (outside) return paint([title, "", `${c.y}  not a git repo${c.z}`, `${c.d}  ${process.env.HOME ? outside.replace(process.env.HOME, "~") : outside}${c.z}`].join("\n"));
 
   const rule = (name, on) => { const t = `── ${name} `; return (on ? c.b : c.d) + t + "─".repeat(Math.max(0, W - 1 - t.length)) + c.z; };
   const avail = Math.max(2, H - 5), ft = Math.floor(avail / 2), hh = avail - ft; // title, two rules and two blank lines; the rest split in half
@@ -278,9 +290,7 @@ function quit() {
   process.exit(0);
 }
 
-// --- Rex integration: REX_GITSIDE_ANCHOR is the pane this one was opened beside ---
-const anchor = process.env.REX_GITSIDE_ANCHOR;
-
+// --- Rex integration: follow the anchor pane's directory ---
 function follow() {
   if (!anchor) return;
   let pwd;
