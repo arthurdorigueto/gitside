@@ -62,6 +62,9 @@ node gitside.js [DIR]
 | `o` | Open the file in your editor at the first changed line (top half) |
 | `h` | Show the help, with every key explained |
 | `q` | Quit |
+| Wheel | Scroll the half under the pointer, without focusing the pane (and the diff when one is open) |
+| Click | Put the cursor on the file or commit under the pointer |
+| Shift-drag | Select text in the pane |
 
 ## Opened from the Rex action
 
@@ -69,6 +72,7 @@ The action passes the ID of the pane next to gitside in `REX_GITSIDE_ANCHOR`. Wi
 
 - follows that pane's working directory, checking every 3 seconds. It switches repos when you `cd` and shows "not a git repo" when you leave one.
 - knows where to open a terminal editor when you press `o`: in a new pane beside that one.
+- turns on mouse reporting, so the wheel scrolls the half under the pointer even while another pane has the keyboard focus. A plain drag therefore goes to gitside (it clicks); hold Shift to select text.
 
 If you run gitside by hand, neither of these happens. It stays on the repo it started in, and `o` only works with VS Code, Cursor, and VSCodium.
 
@@ -85,6 +89,7 @@ If you run gitside by hand, neither of these happens. It stays on the repo it st
 - Some Rex versions ignore `ratio` when splitting, so the pane may open at 50/50. Drag the border to resize it.
 - The author column only appears when the loaded commits (the last 300) have more than one author.
 - Everything refreshes every 3 seconds. gitside only redraws when the output changes, so it doesn't flicker.
+- The wheel moves one row per tick, like `j`/`k`. It moves the cursor to the half it scrolls, so you can see where it went.
 
 ## Hacking
 

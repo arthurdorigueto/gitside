@@ -61,6 +61,8 @@ let sel = 0, listTop = 0, hsel = 0, histTop = 0, view = null; // view = {raw, to
 let items = [], nums = {}, commits = [], branch = "", ahead = "", remotes = [];
 let manyAuthors = false; // the author column only shows when more than one person committed
 let authorW = 0, timeW = 0; // column widths, so authors and times line up
+let fileRows = []; // the top half's rows (group titles and files) as last drawn, for clicks
+let hoverRow = 0; // the pointer's row, 0-based, so a wheel tick scrolls the half under it
 
 function loadFiles() {
   const prev = items[sel];
@@ -255,6 +257,8 @@ function helpLines(W) {
     ...text("The top half lists the files changed since the last commit, grouped as staged, changed, and untracked. The bottom half is the commit history."),
     "",
     ...key("tab", "move the cursor between the top and bottom halves"),
+    ...key("wheel", "scroll the half under the pointer, even without focus"),
+    ...key("click", "put the cursor on the file or commit under the pointer"),
     ...key("j k ↑ ↓", "move the cursor"),
     ...key("enter", "open the diff of the file or commit"),
     ...key("o", `open the file in your editor (${ed})`),
@@ -272,6 +276,7 @@ function helpLines(W) {
       : "It was started by hand, so it stays on the repo it started in."),
     ...text("Everything refreshes every 3 seconds."),
     ...text("The editor comes from $VISUAL or $EDITOR."),
+    ...text("Shift-drag selects text in the pane; a plain drag clicks."),
   ];
 }
 
@@ -309,6 +314,7 @@ function draw() {
   const at = rows.findIndex((r) => r.i === sel);
   if (at > 0 && rows[at - 1].title !== undefined && at - 1 < listTop) listTop = at - 1; // keep a group's title with its first file
   listTop = scroll(listTop, at, ft, rows.length);
+  fileRows = rows;
   const files = rows.slice(listTop, listTop + ft).map((r) => (r.title !== undefined ? `${c.d}${r.title}${c.z}` : rowOf(r.it, focus === "files" && r.i === sel, W)));
   if (!items.length) files.push(`${c.d}  nothing here${c.z}`);
 
@@ -330,7 +336,7 @@ function diffOf(it) {
 }
 
 function quit() {
-  process.stdout.write("\x1b[?1049l\x1b[?25h");
+  process.stdout.write(MOUSE_OFF + "\x1b[?1049l\x1b[?25h");
   process.exit(0);
 }
 
@@ -386,7 +392,83 @@ function openEditor(it) {
   spawn("rex", ["split", "-b", anchor, "--split=right", "-c", root, "--", ...ed, ...at], { stdio: "ignore", detached: true }).unref();
 }
 
+// --- mouse ---
+// The pane reports the pointer with any-event tracking, so a wheel tick can scroll the half under
+// the pointer without focusing the pane or switching halves by hand. Shift-drag still selects text
+// in terminals that reserve it for the selection.
+const MOUSE_ON = "\x1b[?1003h\x1b[?1006h", MOUSE_OFF = "\x1b[?1003l\x1b[?1006l";
+
+function halfRows() { // the two halves as drawn: files then history, the help line last
+  const H = process.stdout.rows || 24;
+  const avail = Math.max(2, H - 6), ft = Math.floor(avail / 2), hh = avail - ft;
+  return { ft, hh, filesFrom: 3, histFrom: ft + 5 };
+}
+
+function wheel(dir) { // dir: 1 = down, -1 = up
+  if (view) {
+    const H = process.stdout.rows || 24, max = Math.max(0, viewLines().length - (H - 1));
+    view.top = Math.max(0, Math.min(max, view.top + dir));
+    return draw();
+  }
+  if (outside) return;
+  const { ft, hh, histFrom } = halfRows();
+  focus = hoverRow >= ft + 3 && hoverRow < histFrom + hh ? "hist" : "files";
+  if (focus === "files") sel = Math.max(0, Math.min(sel + dir, items.length - 1));
+  else hsel = Math.max(0, Math.min(hsel + dir, commits.length - 1));
+  draw();
+}
+
+function click(row) { // a left press selects the row under the pointer, if it is a file or commit
+  if (view || outside) return;
+  hoverRow = row;
+  const { ft, hh, filesFrom, histFrom } = halfRows();
+  if (row >= histFrom && row < histFrom + hh) {
+    const i = histTop + (row - histFrom);
+    if (i < commits.length) { focus = "hist"; hsel = i; draw(); }
+  } else if (row >= filesFrom && row < filesFrom + ft) {
+    const r = fileRows[listTop + (row - filesFrom)];
+    if (r && r.it !== undefined) { focus = "files"; sel = r.i; draw(); }
+  }
+}
+
+const SGR = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/, CSI = /^\x1b\[[0-9;?]*[ -\/]*[@-~]/, ARROW = /^\x1b\[([A-D])/;
+
+function mouse(b, x, y, kind) {
+  if (b === 64 || b === 65) { // wheel up / wheel down, one tick per event
+    if (x > 0 || y > 0) hoverRow = y; // some terminals report 1;1 when they don't know where the pointer is
+    return wheel(b === 64 ? -1 : 1);
+  }
+  if (b === 66 || b === 67) return; // horizontal wheel: there is nothing to scroll sideways
+  if (b >= 32 && b <= 35) { hoverRow = y; return; } // motion: remember the pointer for the next wheel tick
+  if (b === 0 && kind === "M") click(y); // left press
+}
+
 // --- input ---
+let pendingInput = "", pendingTimer = null;
+
+function feed(d) { // split the stream into mouse sequences, arrow keys, and single keys
+  clearTimeout(pendingTimer);
+  pendingInput += d;
+  for (;;) {
+    const s = pendingInput;
+    if (!s) return;
+    const m = s.match(SGR);
+    if (m) { pendingInput = s.slice(m[0].length); mouse(+m[1], +m[2] - 1, +m[3] - 1, m[4]); continue; }
+    const a = s.match(ARROW);
+    if (a) { pendingInput = s.slice(a[0].length); key("\x1b[" + a[1]); continue; }
+    if (s[0] === "\x1b") {
+      if (/^\x1b(\[<?[0-9;]*)?$/.test(s)) { // an escape sequence still arriving: wait for the rest
+        pendingTimer = setTimeout(() => { const t = pendingInput; pendingInput = ""; if (t) key("\x1b"); feed(""); }, 30);
+        return;
+      }
+      const c = s.match(CSI);
+      if (c) { pendingInput = s.slice(c[0].length); continue; } // focus reports and the like: nothing to do
+      pendingInput = s.slice(1); key("\x1b"); continue;
+    }
+    pendingInput = s.slice(1); key(s[0]);
+  }
+}
+
 function key(k) {
   const H = process.stdout.rows || 24, down = k === "j" || k === "\x1b[B", up = k === "k" || k === "\x1b[A";
   if (view) {
@@ -412,10 +494,10 @@ function key(k) {
   draw();
 }
 
-process.stdout.write("\x1b[?1049h\x1b[?25l");
+process.stdout.write("\x1b[?1049h\x1b[?25l" + MOUSE_ON);
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", (d) => { for (const k of d.match(/\x1b\[[A-D]|[\s\S]/g) || []) key(k); }); // a chunk can hold several keys
+process.stdin.on("data", feed); // a chunk can hold several keys, or a mouse event split in two
 process.stdin.on("end", quit);
 process.on("SIGINT", quit);
 process.on("SIGTERM", quit);
